@@ -102,6 +102,7 @@ pre{font-family:var(--mono);font-size:12px;white-space:pre-wrap;word-break:break
     <label class="f">E-post<input id="l_email" type="email" autocomplete="username" required></label>
     <label class="f">Passord<input id="l_pw" type="password" autocomplete="current-password" required></label>
     <button class="btn primary" type="submit">Logg inn</button>
+    <button class="btn small" type="button" id="forgot" style="justify-self:start">Glemt passord?</button>
     <div id="l_msg"></div>
   </form>
 </section>
@@ -206,6 +207,8 @@ pre{font-family:var(--mono);font-size:12px;white-space:pre-wrap;word-break:break
 const SUPA_URL="https://tcuefkqomitykaknoyyn.supabase.co";
 const SUPA_KEY="sb_publishable_WQU2jS0hAiEZR3hwoIL7mQ_E-FPMdkn";
 const FN=SUPA_URL+"/functions/v1/mybring-proxy";
+const HASH0=location.hash;
+let RECOVERY=/type=recovery/.test(HASH0);
 const sb=window.supabase.createClient(SUPA_URL,SUPA_KEY);
 const $=id=>document.getElementById(id);
 let addresses=[],shipments=[],editingShipment=null;
@@ -232,6 +235,15 @@ $("loginForm").addEventListener("submit",async e=>{
   if(error){msg($("l_msg"),"Feil e-post eller passord.","bad");return}
   boot();
 });
+$("forgot").addEventListener("click",async()=>{
+  const email=$("l_email").value.trim();
+  if(!email){msg($("l_msg"),"Skriv inn e-postadressen din først, og trykk «Glemt passord?» igjen.","bad");$("l_email").focus();return}
+  $("forgot").disabled=true;
+  const {error}=await sb.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});
+  $("forgot").disabled=false;
+  if(error&&error.status===429){msg($("l_msg"),"For mange forsøk. Vent noen minutter og prøv igjen.","bad");return}
+  msg($("l_msg"),"Har adressen en bruker, er det nå sendt en e-post med lenke for å lage nytt passord. Sjekk også søppelpost.","ok");
+});
 $("logout").addEventListener("click",async()=>{await sb.auth.signOut();location.reload()});
 $("pwForm").addEventListener("submit",async e=>{
   e.preventDefault();const {error}=await sb.auth.updateUser({password:$("p_new").value});
@@ -248,7 +260,9 @@ window.addEventListener("hashchange",()=>{const v=location.hash.slice(1);if($("v
 
 async function boot(){
   const s=await session();
-  if(!s){show("login");$("tabs").hidden=true;return}
+  if(!s){show("login");$("tabs").hidden=true;
+    if(/error_code=otp_expired|error=access_denied/.test(HASH0))msg($("l_msg"),"Lenken er utløpt eller allerede brukt. Trykk «Glemt passord?» for å få en ny.","bad");
+    return}
   $("tabs").hidden=false;
   await Promise.all([loadAddresses(),loadShipments()]);
   const h=location.hash.slice(1),hi=h.indexOf("&"),v=hi<0?h:h.slice(0,hi),q=new URLSearchParams(hi<0?"":h.slice(hi+1));
@@ -257,6 +271,7 @@ async function boot(){
   if(ref){const m=shipments.find(x=>x.customer_ref===ref&&x.mybring_consignment_no)||shipments.find(x=>x.customer_ref===ref);
     if(m) openShipment(m.id); else if(q.has("d")||q.has("n")) prefillFromGruva(ref,q); else toast("Fant ingen sending med ref. "+ref)}
   checkApi();
+  if(RECOVERY){RECOVERY=false;show("innstillinger");msg($("pwMsg"),"Skriv inn et nytt passord (minst 8 tegn) og trykk «Oppdater passord».","ok");$("pwForm").scrollIntoView();$("p_new").focus()}
 }
 
 async function loadAddresses(){
@@ -588,7 +603,7 @@ $("copyCsv").addEventListener("click",async()=>{try{await navigator.clipboard.wr
 fillShipmentForm(null);
 $("s_date").value=new Date(Date.now()+86400000).toISOString().slice(0,10);
 $("exp_month").value=new Date().toISOString().slice(0,7);
-sb.auth.onAuthStateChange((ev)=>{if(ev==="SIGNED_OUT")show("login")});
+sb.auth.onAuthStateChange((ev)=>{if(ev==="SIGNED_OUT")show("login");if(ev==="PASSWORD_RECOVERY")RECOVERY=true});
 boot();
 </script>
 </body></html>

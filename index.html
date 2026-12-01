@@ -388,6 +388,27 @@ function prefillFromGruva(ref,q){
 async function shipEvents(s){const {data}=await sb.from("shipment_events").select("*").eq("shipment_id",s.id).order("event_time");return data||[]}
 const osloTime=t=>t?new Date(t).toLocaleTimeString("nb-NO",{hour:"2-digit",minute:"2-digit",timeZone:"Europe/Oslo"}):"";
 const fmtDay=d=>new Date(d+"T12:00:00").toLocaleDateString("nb-NO",{weekday:"long",day:"2-digit",month:"2-digit"});
+const DEFAULT_PICKUP_PHONE="+47 902 12 493";
+async function orderPickup(s,opt,count,phone){
+  const snd=s.sender||{},n=(s.packages||[]).length,kg=(s.packages||[]).reduce((a,p)=>a+(+p.weight_kg||0),0);
+  const email=snd.email||(await session())?.user?.email;
+  const r=await callFn({action:"pickup",date:opt.date,street:snd.address_line,postal_code:snd.postal_code,city:snd.city,country_code:snd.country_code||"NO",
+    phone,email,contact:snd.contact||"",company:snd.name,count,weight_kg:Math.round(kg*count/Math.max(n,1)),
+    message:`${count} kolli, sending ${s.mybring_consignment_no}${s.customer_ref?" ("+s.customer_ref+")":""}`});
+  await sb.from("shipment_events").insert({shipment_id:s.id,source:"mybring",status:"pickup_ordered",description:`Henting bestilt ${opt.date}, ${count} kolli`,raw:r});
+  return r;
+}
+/* Henting bestilles automatisk ved booking. Er det allerede bestilt henting samme dag, hentes sendingen sammen med den. */
+async function autoPickup(s){
+  const snd=s.sender||{},today=new Date().toISOString().slice(0,10),from=s.shipping_date&&s.shipping_date>today?s.shipping_date:today;
+  const o=await callFn({action:"pickup_options",postal_code:snd.postal_code,country_code:snd.country_code||"NO",date:from});
+  const opt=(o.pickupOptions||[])[0]; if(!opt) throw new Error("Bring tilbyr ingen hentedag på denne adressen nå");
+  const {data:prev}=await sb.from("shipment_events").select("shipment_id,raw").eq("status","pickup_ordered").gte("event_time",new Date(Date.now()-10*864e5).toISOString());
+  const same=(prev||[]).find(e=>e.shipment_id!==s.id&&e.raw?.request?.pickupDate===opt.date);
+  if(same){await sb.from("shipment_events").insert({shipment_id:s.id,source:"mybring",status:"pickup_ordered",description:`Hentes sammen med henting som allerede er bestilt ${opt.date}`,raw:same.raw});return {date:opt.date,shared:true}}
+  await orderPickup(s,opt,Math.max((s.packages||[]).length,1),snd.phone||DEFAULT_PICKUP_PHONE);
+  return {date:opt.date,shared:false,from:opt.from,to:opt.to};
+}
 async function renderDelivery(s){
   const box=$("levering"); if(!box) return;
   const ev=await shipEvents(s);
@@ -434,11 +455,7 @@ async function renderDelivery(s){
     const phone=$("pkPhone").value.trim(); if(!phone){$("pkPhone").focus();msg($("levMsg"),"Skriv inn telefonnummeret sjåføren kan ringe.","bad");return}
     const count=+$("pkCount").value; $("pkBtn").disabled=true; $("pkBtn").textContent="Bestiller …"; msg($("levMsg"),"");
     try{
-      const email=snd.email||(await session())?.user?.email;
-      const r=await callFn({action:"pickup",date:opt.date,street:snd.address_line,postal_code:snd.postal_code,city:snd.city,country_code:snd.country_code||"NO",
-        phone,email,contact:snd.contact||"",company:snd.name,count,weight_kg:Math.round(kg*count/Math.max(n,1)),
-        message:`${count} kolli, sending ${s.mybring_consignment_no}${s.customer_ref?" ("+s.customer_ref+")":""}`});
-      await sb.from("shipment_events").insert({shipment_id:s.id,source:"mybring",status:"pickup_ordered",description:`Henting bestilt ${opt.date}, ${count} kolli`,raw:r});
+      await orderPickup(s,opt,count,phone);
       if(snd.id&&phone!==snd.phone) await sb.from("addresses").update({phone}).eq("id",snd.id);
       toast("Henting bestilt"); await loadShipments(); openShipment(s.id);
     }catch(e){$("pkBtn").disabled=false;$("pkBtn").textContent="Prøv igjen";msg($("levMsg"),"Bring godtok ikke bestillingen: "+esc(e.message),"bad")}
@@ -529,8 +546,16 @@ $("shipForm").addEventListener("submit",async e=>{
     await saveDraft("booked",{mybring_consignment_no:conf.consignmentNumber,mybring_package_nos:pkgNos,label_url:label,tracking_url:conf.links?.tracking||null,booked_at:new Date().toISOString()});
     await sb.from("shipment_events").insert({shipment_id:editingShipment,source:"mybring",status:"booked",description:"Booket hos Bring",raw:r});
     const newId=editingShipment;
-    msg($("formMsg"),`Booket. Sendingsnr. <span class="mono">${esc(conf.consignmentNumber)}</span> · Velg levering: <button type="button" class="btn small primary" id="openNew">Lever inn (QR) eller bestill henting</button>`,"ok");
+    msg($("formMsg"),`Booket. Sendingsnr. <span class="mono">${esc(conf.consignmentNumber)}</span> · Bestiller henting hos Bring …`,"ok");
     toast("Sending booket"); editingShipment=null; await loadShipments();
+    let pkTxt,pkOk=true;
+    try{
+      const row=shipments.find(x=>x.id===newId); if(!row) throw new Error("fant ikke sendingen etter booking");
+      const p=await autoPickup(row);
+      pkTxt=(p.shared?`Hentes sammen med hentingen som allerede er bestilt <b>${esc(fmtDay(p.date))}</b>.`:`Henting er bestilt <b>${esc(fmtDay(p.date))}</b>${p.from&&p.to?` mellom ${esc(String(p.from).slice(0,5))} og ${esc(String(p.to).slice(0,5))}`:""}.`)+" Skriv ut etikettene og fest dem på eskene før sjåføren kommer.";
+      await loadShipments();
+    }catch(e2){pkOk=false;pkTxt=`<b>Henting ble IKKE bestilt</b> (${esc(e2.message)}). Åpne sendingen og bestill henting der.`}
+    msg($("formMsg"),`Booket. Sendingsnr. <span class="mono">${esc(conf.consignmentNumber)}</span> · ${pkTxt} <button type="button" class="btn small primary" id="openNew">Åpne sendingen</button>`,pkOk?"ok":"bad");
     $("openNew").onclick=()=>{show("sendinger");openShipment(newId)};
   }catch(err){msg($("formMsg"),esc(err.message),"bad")}
   finally{$("bookBtn").disabled=false}

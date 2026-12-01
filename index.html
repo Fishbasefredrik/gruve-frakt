@@ -347,6 +347,7 @@ async function openShipment(id){
     <div class="row">
       ${s.status==="draft"?`<button class="btn primary" id="editD">Rediger / book</button><button class="btn" id="delD">Slett utkast</button>`:""}
       ${s.mybring_consignment_no?`<button class="btn" id="trackD">Hent sporingsstatus</button><button class="btn" id="qrD">Vis QR-kode</button>`:""}
+      ${s.customs&&s.recipient?.country_code!=="NO"?`<button class="btn primary" type="button" data-pf="${esc(s.id)}">Skriv ut proformafaktura (3 eks.)</button>`:""}
     </div><div id="dMsg"></div><div id="qrOut"></div><div id="trackOut"></div>`;
   $("closeD").onclick=()=>{d.hidden=true};
   if($("editD")) $("editD").onclick=()=>{fillShipmentForm(s);show("ny")};
@@ -389,6 +390,43 @@ async function shipEvents(s){const {data}=await sb.from("shipment_events").selec
 const osloTime=t=>t?new Date(t).toLocaleTimeString("nb-NO",{hour:"2-digit",minute:"2-digit",timeZone:"Europe/Oslo"}):"";
 const fmtDay=d=>new Date(d+"T12:00:00").toLocaleDateString("nb-NO",{weekday:"long",day:"2-digit",month:"2-digit"});
 const DEFAULT_PICKUP_PHONE="+47 902 12 493";
+const CUSTOMS_EMAIL="fredrik@noraq.no";
+/* ---------- Proformafaktura for sendinger ut av Norge ---------- */
+const PF_REASON={return_for_repair:"Return for repair. Used goods, no sale. Value stated for customs purposes only.",sale:"Sale of goods.",gift:"Gift. No commercial value. Value stated for customs purposes only.",other:"Other. Value stated for customs purposes only."};
+function proforma(s){
+  const c=s.customs||{},a=s.sender||{},r=s.recipient||{},pk=s.packages||[],qty=Math.max(pk.length,1),unit=+c.value_nok||0,kg=pk.reduce((x,p)=>x+(+p.weight_kg||0),0);
+  const num=n=>new Intl.NumberFormat("en-GB",{minimumFractionDigits:2,maximumFractionDigits:2}).format(n);
+  const day=new Date(s.booked_at||Date.now()).toLocaleDateString("en-GB",{day:"2-digit",month:"long",year:"numeric"});
+  const no=c.invoice_no||("PF-"+(s.mybring_consignment_no||String(s.id).slice(0,8)));
+  const html=`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Pro forma invoice ${esc(no)}</title><style>
+    body{font:12px/1.45 Arial,Helvetica,sans-serif;color:#111;margin:18mm 16mm}h1{font-size:20px;margin:0 0 2px;letter-spacing:.04em}
+    .top{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #111;padding-bottom:8px;margin-bottom:12px}
+    .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:12px}.box{border:1px solid #999;padding:8px 10px}
+    .lab{font-size:9.5px;text-transform:uppercase;letter-spacing:.06em;color:#555;margin-bottom:3px}
+    table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #999;padding:6px 8px;text-align:left;vertical-align:top}th{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;background:#eee}
+    .r{text-align:right;white-space:nowrap}.sign{margin-top:26px;display:grid;grid-template-columns:1fr 1fr;gap:30px}.line{border-top:1px solid #111;padding-top:4px;margin-top:34px}
+    @media print{.noprint{display:none}body{margin:12mm}}</style></head><body>
+    <div class="noprint" style="margin-bottom:12px"><button onclick="print()" style="font:inherit;padding:8px 14px">Print (3 copies – attach to the parcel)</button></div>
+    <div class="top"><div><h1>PRO FORMA INVOICE</h1><div>For customs purposes only</div></div><div class="r">No. <b>${esc(no)}</b><br>Date: ${esc(day)}</div></div>
+    <div class="cols">
+      <div class="box"><div class="lab">Seller / exporter</div><b>${esc(a.name||"Noraq AS")}</b><br>${esc(a.address_line||"")}<br>${esc(a.postal_code||"")} ${esc(a.city||"")}<br>Norway<br>Org. no. 931 347 837<br>${esc(CUSTOMS_EMAIL)}</div>
+      <div class="box"><div class="lab">Consignee / importer</div><b>${esc(r.name||"")}</b><br>${esc(r.address_line||"")}<br>${esc(r.postal_code||"")} ${esc(r.city||"")}<br>${esc(r.country_code||"")}${r.eori?"<br>EORI: "+esc(r.eori):""}${r.contact?"<br>Contact: "+esc(r.contact):""}${r.phone?"<br>Phone: "+esc(r.phone):""}</div>
+    </div>
+    <div class="cols">
+      <div class="box"><div class="lab">Shipment</div>Carrier: Bring (Business Parcel)<br>Consignment no.: ${esc(s.mybring_consignment_no||"–")}<br>Parcel no.: ${esc((s.mybring_package_nos||[]).join(", ")||"–")}<br>Reference: ${esc(s.customer_ref||"–")}</div>
+      <div class="box"><div class="lab">Terms</div>Incoterm: DAP<br>Currency: NOK<br>Parcels: ${qty} · Gross weight: ${num(kg)} kg<br>Country of origin: ____________________</div>
+    </div>
+    <table><thead><tr><th>Description of goods</th><th>HS code</th><th class="r">Qty</th><th class="r">Unit value NOK</th><th class="r">Total NOK</th></tr></thead>
+      <tbody><tr><td>${esc(c.contents||"")}${(s.miner_serials||[]).length?"<br>Serial no.: "+esc(s.miner_serials.join(", ")):""}</td><td>${esc(c.hs_code||"")}</td><td class="r">${qty}</td><td class="r">${num(unit)}</td><td class="r">${num(unit*qty)}</td></tr></tbody>
+      <tfoot><tr><th colspan="4" class="r">Total value NOK</th><th class="r">${num(unit*qty)}</th></tr></tfoot></table>
+    <div class="box"><div class="lab">Reason for export</div>${esc(PF_REASON[c.reason]||PF_REASON.other)}</div>
+    <p>I declare that the information on this invoice is true and correct.</p>
+    <div class="sign"><div><div class="line">Place and date</div></div><div><div class="line">Signature, ${esc(a.name||"Noraq AS")}</div></div></div>
+    </body></html>`;
+  const w=window.open("","_blank"); if(!w){toast("Nettleseren blokkerte vinduet – tillat popup for denne siden");return}
+  w.document.write(html); w.document.close();
+}
+document.addEventListener("click",e=>{const b=e.target.closest("[data-pf]");if(!b)return;const s=shipments.find(x=>x.id===b.dataset.pf);if(s)proforma(s)});
 async function orderPickup(s,opt,count,phone){
   const snd=s.sender||{},n=(s.packages||[]).length,kg=(s.packages||[]).reduce((a,p)=>a+(+p.weight_kg||0),0);
   const email=snd.email||(await session())?.user?.email;
@@ -536,7 +574,7 @@ $("shipForm").addEventListener("submit",async e=>{
   $("bookBtn").disabled=true;
   try{
     await saveDraft();
-    const dom=!f.intl; const sEmail=f.sender?.email||(await session())?.user?.email;
+    const dom=!f.intl; const sEmail=f.intl?CUSTOMS_EMAIL:(f.sender?.email||(await session())?.user?.email); // utland: Brings tollhenvendelser går til Fredrik
     const r=await callFn({action:"book",sender:{...f.sender,email:sEmail},recipient:f.recipient,packages:f.packages,customer_ref:f.customer_ref,customs:f.customs,shipping_date:f.shipping_date,
       ...(dom?{product_id:"9000",qr:true}:{})}); // innenlands: Retur pakke fra bedrift gir QR-kode for innlevering, og kan også hentes
     const c=r.consignments?.[0]; const conf=c?.confirmation;
@@ -555,6 +593,7 @@ $("shipForm").addEventListener("submit",async e=>{
       pkTxt=(p.shared?`Hentes sammen med hentingen som allerede er bestilt <b>${esc(fmtDay(p.date))}</b>.`:`Henting er bestilt <b>${esc(fmtDay(p.date))}</b>${p.from&&p.to?` mellom ${esc(String(p.from).slice(0,5))} og ${esc(String(p.to).slice(0,5))}`:""}.`)+" Skriv ut etikettene og fest dem på eskene før sjåføren kommer.";
       await loadShipments();
     }catch(e2){pkOk=false;pkTxt=`<b>Henting ble IKKE bestilt</b> (${esc(e2.message)}). Åpne sendingen og bestill henting der.`}
+    if(f.intl) pkTxt+=` <b>Sending ut av Norge:</b> skriv ut proformafakturaen i 3 eksemplarer og fest den på esken – uten den stopper pakken i tollen. <button type="button" class="btn small primary" data-pf="${esc(newId)}">Skriv ut proformafaktura</button>`;
     msg($("formMsg"),`Booket. Sendingsnr. <span class="mono">${esc(conf.consignmentNumber)}</span> · ${pkTxt} <button type="button" class="btn small primary" id="openNew">Åpne sendingen</button>`,pkOk?"ok":"bad");
     $("openNew").onclick=()=>{show("sendinger");openShipment(newId)};
   }catch(err){msg($("formMsg"),esc(err.message),"bad")}

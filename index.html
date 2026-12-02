@@ -191,6 +191,17 @@ pre{font-family:var(--mono);font-size:12px;white-space:pre-wrap;word-break:break
     <button class="btn" type="submit" style="justify-self:start">Oppdater passord</button>
     <div id="pwMsg"></div>
   </form>
+  <div id="delBox" class="panel stack" hidden>
+    <h2>Sporingsvakt – hvem har tilgang</h2>
+    <p class="note" style="margin:0">Sporingsvakten er lukket. Hver person får sin egen lenke, uten innlogging. Trekker du lenken tilbake, slutter den å virke med én gang.</p>
+    <div class="row">
+      <label class="f" style="flex:2;min-width:200px">Hvem skal ha tilgang<input id="del_navn" placeholder="Navn og firma"></label>
+      <label class="f">Språk<select id="del_sprak"><option value="en">Engelsk</option><option value="no">Norsk</option></select></label>
+      <button class="btn primary" id="del_ny" type="button" style="align-self:flex-end">Lag lenke</button>
+    </div>
+    <div id="del_liste"></div>
+    <div id="delMsg"></div>
+  </div>
   <div class="panel stack">
     <h2>Fakturagrunnlag</h2>
     <p class="note" style="margin:0">Eksporter bookede sendinger per måned som CSV-tekst (kopier inn i PowerOffice / Excel).</p>
@@ -244,6 +255,30 @@ $("forgot").addEventListener("click",async()=>{
   if(error&&error.status===429){msg($("l_msg"),"For mange forsøk. Vent noen minutter og prøv igjen.","bad");return}
   msg($("l_msg"),"Har adressen en bruker, er det nå sendt en e-post med lenke for å lage nytt passord. Sjekk også søppelpost.","ok");
 });
+/* ---------- Sporingsvakt: personlige delingslenker (bare eier) ---------- */
+const OWNER_EMAIL="fredrik@noraq.no";
+const delUrl=t=>location.origin+location.pathname.replace(/[^/]*$/,"")+"sporing.html#k="+t;
+async function loadDeling(){
+  const {data,error}=await sb.from("sporing_tilgang").select("*").order("opprettet",{ascending:false});
+  if(error){msg($("delMsg"),"Kunne ikke hente lenkene: "+esc(error.message),"bad");return}
+  const d=t=>t?new Date(t).toLocaleDateString("nb-NO",{day:"2-digit",month:"2-digit",year:"numeric"}):"aldri";
+  $("del_liste").innerHTML=(data||[]).length?`<div class="tbl"><table><thead><tr><th>Hvem</th><th>Språk</th><th>Laget</th><th>Sist brukt</th><th>Status</th><th></th></tr></thead><tbody>${data.map(r=>`<tr>
+    <td>${esc(r.navn)}</td><td>${r.sprak==="en"?"Engelsk":"Norsk"}</td><td class="mono">${esc(d(r.opprettet))}</td><td class="mono">${esc(d(r.sist_brukt))}</td>
+    <td>${r.aktiv?"Aktiv":"Trukket tilbake"}</td>
+    <td><button type="button" class="btn small" data-delcopy="${esc(r.token)}">Kopier lenke</button> <button type="button" class="btn small" data-deltoggle="${esc(r.token)}" data-on="${r.aktiv?1:0}">${r.aktiv?"Trekk tilbake":"Gi tilgang igjen"}</button></td></tr>`).join("")}</tbody></table></div>`:`<p class="note">Ingen har tilgang ennå.</p>`;
+}
+$("del_ny").addEventListener("click",async()=>{
+  const navn=$("del_navn").value.trim(); if(!navn){$("del_navn").focus();msg($("delMsg"),"Skriv hvem lenken er til.","bad");return}
+  const {error}=await sb.from("sporing_tilgang").insert({navn,sprak:$("del_sprak").value});
+  if(error){msg($("delMsg"),"Kunne ikke lage lenken: "+esc(error.message),"bad");return}
+  $("del_navn").value="";msg($("delMsg"),"Lenken er laget. Trykk «Kopier lenke» og send den til personen.","ok");loadDeling();
+});
+$("del_liste").addEventListener("click",async e=>{
+  const c=e.target.closest("[data-delcopy]"),t=e.target.closest("[data-deltoggle]");
+  if(c){const u=delUrl(c.dataset.delcopy);try{await navigator.clipboard.writeText(u);toast("Lenken er kopiert")}catch{msg($("delMsg"),`<span class="mono">${esc(u)}</span>`)}}
+  if(t){const {error}=await sb.from("sporing_tilgang").update({aktiv:t.dataset.on!=="1"}).eq("token",t.dataset.deltoggle);
+    if(error)msg($("delMsg"),esc(error.message),"bad");else{msg($("delMsg"),t.dataset.on==="1"?"Tilgangen er trukket tilbake.":"Tilgangen er gitt igjen.","ok");loadDeling()}}
+});
 $("logout").addEventListener("click",async()=>{await sb.auth.signOut();location.reload()});
 $("pwForm").addEventListener("submit",async e=>{
   e.preventDefault();const {error}=await sb.auth.updateUser({password:$("p_new").value});
@@ -271,6 +306,7 @@ async function boot(){
   if(ref){const m=shipments.find(x=>x.customer_ref===ref&&x.mybring_consignment_no)||shipments.find(x=>x.customer_ref===ref);
     if(m) openShipment(m.id); else if(q.has("d")||q.has("n")) prefillFromGruva(ref,q); else toast("Fant ingen sending med ref. "+ref)}
   checkApi();
+  if((s.user?.email||"").toLowerCase()===OWNER_EMAIL){$("delBox").hidden=false;loadDeling()}
   if(RECOVERY){RECOVERY=false;show("innstillinger");msg($("pwMsg"),"Skriv inn et nytt passord (minst 8 tegn) og trykk «Oppdater passord».","ok");$("pwForm").scrollIntoView();$("p_new").focus()}
 }
 

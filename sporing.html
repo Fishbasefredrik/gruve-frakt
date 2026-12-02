@@ -44,7 +44,7 @@ function denied(){
 async function load(){
   if(!key){denied();return}
   try{
-    const r=await fetch(FN,{headers:{apikey:KEY,"x-sporing-key":key}});
+    const r=await fetch(FN+"?lang="+(/^(nb|nn|no)\b/i.test(navigator.language||"")?"no":"en"),{headers:{apikey:KEY,"x-sporing-key":key}});
     if(r.status===403){denied();return}
     const j=await r.json();
     if(!r.ok||!Array.isArray(j.shipments)) throw new Error(j.error||("HTTP "+r.status));

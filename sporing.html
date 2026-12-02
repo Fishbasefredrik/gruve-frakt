@@ -1,6 +1,6 @@
 <!doctype html><html lang="nb"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GRUVE Frakt – sporingsvakt</title>
-<meta name="robots" content="noindex">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
 <style>
 :root{--bg:#f3f2ee;--surface:#fff;--fg:#1d2321;--muted:#5d6763;--line:#d5dad7;--ok:#1f7a4d;--oks:#e1f1e7;--warn:#9a6400;--warns:#f8ecd2;--bad:#b4281e;--bads:#f8dedb;--info:#2c5d86;--infos:#dde8f2}
 @media (prefers-color-scheme:dark){:root{--bg:#15171b;--surface:#1e2127;--fg:#e7ebe9;--muted:#9aa49f;--line:#323a37;--ok:#6cc488;--oks:#1d3426;--warn:#e6b450;--warns:#3a2f14;--bad:#f08a7d;--bads:#3d1f1b;--info:#7fb2dc;--infos:#1c2c3a}}
@@ -20,35 +20,50 @@ a{color:var(--info)}.why{font-weight:600}.ev{font-size:.9rem;color:var(--muted)}
 button{font:inherit;padding:8px 14px;border-radius:5px;border:1px solid var(--line);background:var(--surface);color:var(--fg);cursor:pointer}
 .err{background:var(--bads);color:var(--bad);border-radius:6px;padding:12px 14px}
 </style></head><body><div class="wrap">
-<div class="hd"><div><h1>Sporingsvakt – GRUVE Frakt</h1><div class="muted">Alle sendinger fra Leines de siste 90 dagene. Det som krever handling står øverst.</div></div><button id="reload" type="button">Oppdater</button></div>
+<div class="hd"><div><h1 id="t_title">GRUVE Frakt</h1><div class="muted" id="t_sub"></div></div><button id="reload" type="button" hidden>↻</button></div>
 <div id="sum" class="sum"></div>
-<div id="list"><div class="muted">Henter sporing fra Bring …</div></div>
+<div id="list"><div class="muted">…</div></div>
 <div class="muted" id="stamp"></div>
 </div>
 <script>
 const FN="https://tcuefkqomitykaknoyyn.supabase.co/functions/v1/sporing-public";
 const KEY="sb_publishable_WQU2jS0hAiEZR3hwoIL7mQ_E-FPMdkn";
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const LAB={bad:"Krever handling",warn:"Følg med",info:"Underveis",ok:"Levert"},ORD={bad:0,warn:1,info:2,ok:3};
-const day=t=>t?new Date(t).toLocaleDateString("nb-NO",{day:"2-digit",month:"2-digit",year:"numeric"}):"";
-const dt=t=>t?new Date(t).toLocaleString("nb-NO",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):"";
+const UI={
+  no:{loc:"nb-NO",title:"Sporingsvakt – GRUVE Frakt",sub:"Alle sendinger fra Leines de siste 90 dagene. Det som krever handling står øverst.",reload:"Oppdater",lab:{bad:"Krever handling",warn:"Følg med",info:"Underveis",ok:"Levert"},
+    last:"Siste hendelse",none:"Ingen hendelser hos Bring ennå.",booked:"Booket",parcels:"kolli",noref:"Uten referanse",empty:"Ingen sendinger de siste 90 dagene.",stamp:t=>`Sist hentet fra Bring ${t}. Siden oppdaterer seg selv hvert 15. minutt.`,fail:m=>`Kunne ikke hente sporing: ${m}. Prøv «Oppdater» om litt.`},
+  en:{loc:"en-GB",title:"Shipment tracking – Leines site",sub:"All shipments from the Leines site for the last 90 days. Anything that needs action is listed first.",reload:"Refresh",lab:{bad:"Action needed",warn:"Watch",info:"In transit",ok:"Delivered"},
+    last:"Latest event",none:"No events at Bring yet.",booked:"Booked",parcels:"parcel(s)",noref:"No reference",empty:"No shipments in the last 90 days.",stamp:t=>`Last fetched from Bring ${t}. The page refreshes itself every 15 minutes.`,fail:m=>`Could not fetch tracking: ${m}. Try “Refresh” in a moment.`}};
+const ORD={bad:0,warn:1,info:2,ok:3};
+const key=(()=>{const m=/(?:^|[#&?])k=([a-f0-9]{24,64})/i.exec(location.hash+"&"+location.search.slice(1));return m?m[1].toLowerCase():""})();
+const $=id=>document.getElementById(id);
+function denied(){
+  $("sum").innerHTML="";$("reload").hidden=true;$("stamp").textContent="";
+  $("list").innerHTML=`<div class="err"><b>This link is not valid or has been withdrawn.</b> Ask Noraq AS for a new link.<br><b>Lenken er ikke gyldig eller er trukket tilbake.</b> Be Noraq AS om en ny lenke.</div>`;
+}
 async function load(){
-  const list=document.getElementById("list");
+  if(!key){denied();return}
   try{
-    const r=await fetch(FN,{headers:{apikey:KEY}}); const j=await r.json();
+    const r=await fetch(FN,{headers:{apikey:KEY,"x-sporing-key":key}});
+    if(r.status===403){denied();return}
+    const j=await r.json();
     if(!r.ok||!Array.isArray(j.shipments)) throw new Error(j.error||("HTTP "+r.status));
+    const T=UI[j.lang==="en"?"en":"no"];document.documentElement.lang=j.lang==="en"?"en":"nb";
+    const day=t=>t?new Date(t).toLocaleDateString(T.loc,{day:"2-digit",month:"2-digit",year:"numeric"}):"";
+    const dt=t=>t?new Date(t).toLocaleString(T.loc,{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):"";
+    $("t_title").textContent=T.title;$("t_sub").textContent=T.sub;$("reload").textContent=T.reload;$("reload").hidden=false;document.title=T.title;
     const s=j.shipments.slice().sort((a,b)=>(ORD[a.level]??9)-(ORD[b.level]??9)||String(b.booked_at||"").localeCompare(String(a.booked_at||"")));
     const n=k=>s.filter(x=>x.level===k).length;
-    document.getElementById("sum").innerHTML=["bad","warn","info","ok"].map(k=>`<div><b>${n(k)}</b><span>${LAB[k]}</span></div>`).join("");
-    list.innerHTML=s.length?`<div style="display:grid;gap:8px">${s.map(x=>`<div class="card ${esc(x.level)}">
-      <div class="hd"><strong>${esc(x.ref||"Uten referanse")} → ${esc(x.to||"")}</strong><span class="pill ${esc(x.level)}">${LAB[x.level]||""}</span></div>
+    $("sum").innerHTML=["bad","warn","info","ok"].map(k=>`<div><b>${n(k)}</b><span>${T.lab[k]}</span></div>`).join("");
+    $("list").innerHTML=s.length?`<div style="display:grid;gap:8px">${s.map(x=>`<div class="card ${esc(x.level)}">
+      <div class="hd"><strong>${esc(x.ref||T.noref)} → ${esc(x.to||"")}</strong><span class="pill ${esc(x.level)}">${T.lab[x.level]||""}</span></div>
       ${x.why?`<div class="why">${esc(x.why)}</div>`:""}
-      <div class="ev">${x.last?`Siste hendelse ${esc(dt(x.last.time))}${x.last.city?" · "+esc(x.last.city):""}: ${esc(x.last.text)}`:"Ingen hendelser hos Bring ennå."}</div>
-      <div class="muted">Booket ${esc(day(x.booked_at))} · ${esc(x.parcels)} kolli · <a class="mono" href="https://sporing.bring.no/sporing/${encodeURIComponent(x.no)}" target="_blank" rel="noopener">${esc(x.no)}</a></div>
-    </div>`).join("")}</div>`:`<div class="muted">Ingen sendinger de siste 90 dagene.</div>`;
-    document.getElementById("stamp").textContent="Sist hentet fra Bring "+dt(j.fetched_at)+". Siden oppdaterer seg selv hvert 15. minutt.";
-  }catch(e){list.innerHTML=`<div class="err">Kunne ikke hente sporing: ${esc(e.message)}. Prøv «Oppdater» om litt.</div>`}
+      <div class="ev">${x.last?`${T.last} ${esc(dt(x.last.time))}${x.last.city?" · "+esc(x.last.city):""}: ${esc(x.last.text)}`:T.none}</div>
+      <div class="muted">${T.booked} ${esc(day(x.booked_at))} · ${esc(x.parcels)} ${T.parcels} · <a class="mono" href="https://sporing.bring.no/sporing/${encodeURIComponent(x.no)}?lang=${j.lang==="en"?"en":"no"}" target="_blank" rel="noopener noreferrer">${esc(x.no)}</a></div>
+    </div>`).join("")}</div>`:`<div class="muted">${T.empty}</div>`;
+    $("stamp").textContent=T.stamp(dt(j.fetched_at));
+  }catch(e){$("list").innerHTML=`<div class="err">${esc(UI.en.fail(e.message))}<br>${esc(UI.no.fail(e.message))}</div>`;$("reload").hidden=false;if(!$("reload").textContent.trim()||$("reload").textContent==="↻")$("reload").textContent="Refresh"}
 }
-document.getElementById("reload").addEventListener("click",load);
+$("reload").addEventListener("click",load);
 load(); setInterval(load,15*60*1000);
 </script></body></html>
